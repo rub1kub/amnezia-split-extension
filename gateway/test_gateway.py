@@ -33,7 +33,9 @@ class GatewayConfigTests(unittest.TestCase):
         self.assertIn("mixed-port: 18447", config)
         self.assertIn('url: "https://provider.example/private?first=one&mode=two"', config)
         self.assertIn('additional-prefix: "[routeva_sub1] "', config)
-        self.assertIn("- DIRECT", config)
+        self.assertNotIn("- DIRECT", config)
+        self.assertIn("- REJECT", config)
+        self.assertIn("exclude-type:", config)
         self.assertNotIn("0.0.0.0:18448", config)
 
     def test_rejects_non_https_subscription_before_network_access(self):

@@ -57,6 +57,17 @@ class AccountIsolationTests(unittest.TestCase):
         self.assertEqual(gateway.load_state()['selected'], 'node-A')
         self.assertEqual(gateway.load_state()['selections']['friend'], 'node-B')
 
+    def test_old_direct_selections_are_blocked_for_all_accounts(self):
+        state = gateway.load_state()
+        for account_id in ('owner', 'friend'):
+            self.assertEqual(gateway.saved_selection(state, account_id), 'REJECT')
+            with self.assertRaises(ValueError):
+                gateway.select_node('DIRECT', account_id)
+        self.core.assert_not_called()
+        config = gateway.render_mihomo_config(state)
+        self.assertNotIn('- DIRECT', config)
+        self.assertEqual(config.count('default-selected: "REJECT"'), 2)
+
     def test_tls_listeners_have_distinct_credentials_ports_and_forced_groups(self):
         config=gateway.render_mihomo_config(gateway.load_state())
         owner=config.split('  - name: routeva-owner\n')[1].split('  - name: routeva-friend\n')[0]

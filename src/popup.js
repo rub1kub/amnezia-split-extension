@@ -17,10 +17,9 @@ const PREVIEW_STATUS = {
   currentRouted: true,
   activeServerId: "server-1",
   servers: [
-    { id: "server-1", name: "Основной сервер", protocolLabel: "HTTPS", countryCode: "NL", countryName: "Нидерланды", flag: "🇳🇱", exitIp: "203.0.113.10" },
-    { id: "gateway-node-1", name: "🇩🇪 Германия · Hysteria 2", protocolLabel: "Hysteria 2", countryCode: "DE", countryName: "Германия", flag: "🇩🇪", exitIp: "198.51.100.25", source: "gateway" }
+    { id: "server-1", name: "Нидерланды", source: "gateway", subscriptionId: "demo", protocolLabel: "HTTPS", countryCode: "NL", countryName: "Нидерланды", flag: "🇳🇱", exitIp: "203.0.113.10" },
+    { id: "gateway-node-1", name: "🇩🇪 Германия · Hysteria 2", protocolLabel: "Hysteria 2", countryCode: "DE", countryName: "Германия", flag: "🇩🇪", exitIp: "198.51.100.25", source: "gateway", subscriptionId: "demo" }
   ],
-  activeServer: { id: "server-1", name: "Основной сервер", protocolLabel: "HTTPS", countryCode: "NL", countryName: "Нидерланды", flag: "🇳🇱", exitIp: "203.0.113.10" },
   subscriptionCards: [],
   updateNotice: {
     kind: "installed",
@@ -29,6 +28,7 @@ const PREVIEW_STATUS = {
   }
 };
 
+PREVIEW_STATUS.activeServer = PREVIEW_STATUS.servers[0];
 if (PREVIEW_MANY) {
   const countryCodes = ["HK", "DE", "NL", "SE", "US", "JP"];
   PREVIEW_STATUS.servers = Array.from({ length: 286 }, (_, index) => {
@@ -260,6 +260,14 @@ function createSubscriptionSlide(subscription) {
 }
 
 function createDeckSlide(item, status) {
+  if (item.kind === "pending") {
+    const slide = makeElement("article", "status-card server-slide is-off");
+    const copy = makeElement("div", "status-copy");
+    copy.append(makeElement("h1", "", item.name), makeElement("p", "",
+      status.servers.length ? "Выберите сервер в списке ниже." : "Добавьте или обновите подписку в настройках."));
+    slide.append(copy);
+    return slide;
+  }
   return item.kind === "subscription"
     ? createSubscriptionSlide(item)
     : createServerSlide(item, status);
@@ -271,7 +279,7 @@ function updateCarouselMeta(index) {
   $("#serverPrev").disabled = navigationBusy || index <= 0 || total <= 1;
   $("#serverNext").disabled = navigationBusy || index >= total - 1 || total <= 1;
   const showingSubscription = currentDeckItems[index]?.kind === "subscription";
-  $("#masterToggle").classList.toggle("hidden", showingSubscription);
+  $("#masterToggle").classList.toggle("hidden", showingSubscription || currentDeckItems[index]?.kind === "pending");
   $("#serverDeck").classList.toggle("showing-subscription", showingSubscription);
   $("#serverDeck").setAttribute("aria-label", currentDeckItems[index]?.name
     ? `Сервер ${index + 1} из ${total}: ${currentDeckItems[index].name}`
@@ -288,11 +296,11 @@ function renderDeckIndex(status, index) {
 
 function renderServerDeck(status) {
   const servers = Array.isArray(status.servers) ? status.servers : [];
-  const fallbackServer = status.activeServer?.id
-    ? [{ ...status.activeServer, kind: "server", selectable: true }]
-    : [];
+  const pending = status.activeServerId === "unavailable"
+    ? [{ kind: "pending", name: servers.length ? "Узел не выбран" : "Нет узлов подписки" }] : [];
   currentDeckItems = [
-    ...(servers.length ? servers.map((server) => ({ ...server, kind: "server", selectable: true })) : fallbackServer),
+    ...pending,
+    ...servers.map((server) => ({ ...server, kind: "server", selectable: true })),
     ...(Array.isArray(status.subscriptionCards) ? status.subscriptionCards : [])
   ];
   const activeIndex = Math.max(0, currentDeckItems.findIndex((server) => server.id === status.activeServerId));
@@ -301,11 +309,9 @@ function renderServerDeck(status) {
 }
 
 function normalizeRenderableStatus(status = {}) {
-  const servers = Array.isArray(status.servers) ? status.servers : [];
-  const activeServer = status.activeServer
-    || servers.find((server) => server.id === status.activeServerId)
-    || servers[0]
-    || { id: "unavailable", name: "Серверы загружаются", protocolLabel: "VPN" };
+  const servers = (status.servers || []).filter((s) => s.source === "gateway" && s.subscriptionId);
+  const activeServer = servers.find((s) => s.id === status.activeServerId)
+    || { id: "unavailable", name: "Узел не выбран" };
   return {
     ...status,
     enabled: status.enabled !== false,
@@ -316,7 +322,7 @@ function normalizeRenderableStatus(status = {}) {
     activeCount: Number(status.activeCount || 0),
     servers,
     activeServer,
-    activeServerId: status.activeServerId || activeServer.id,
+    activeServerId: activeServer.id,
     subscriptionCards: Array.isArray(status.subscriptionCards) ? status.subscriptionCards : []
   };
 }
@@ -378,7 +384,7 @@ function filteredServers() {
   let items = currentDeckItems
     .map((item, index) => ({ item, index }))
     .filter(({ item }) => item.kind === "server" && searchableServerText(item).includes(query)
-      && (filter === "all" || (filter === "manual" ? item.source !== "gateway" : item.subscriptionId === filter)))
+      && (filter === "all" || item.subscriptionId === filter))
     .map((entry) => ({ ...entry, latency: latencies.get(entry.item.id) }));
   if ($("#serverSort").value === "latency") items = sortByLatency(items);
   if ($("#serverSort").value === "name") items.sort((a, b) => (a.item.name || "").localeCompare(b.item.name || "", "ru"));
@@ -392,7 +398,7 @@ function populateServerFilter() {
   for (const server of currentStatus?.servers || []) {
     if (server.subscriptionId) subscriptions.set(server.subscriptionId, server.subscriptionName || "Подписка");
   }
-  select.replaceChildren(new Option("Все серверы", "all"), new Option("Ручные прокси", "manual"));
+  select.replaceChildren(new Option("Все серверы", "all"));
   for (const [id, name] of subscriptions) select.append(new Option(name, id));
   if ([...select.options].some((option) => option.value === previous)) select.value = previous;
 }

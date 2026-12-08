@@ -96,12 +96,13 @@ async function main() {
       };
     });
     await live.goto(`${origin}/src/popup.html`);
-    await live.locator("#serverPosition").filter({ hasText: "13" }).waitFor();
+    await live.locator("#serverPosition").filter({ hasText: "12" }).waitFor();
     await live.locator("#openServerList").click();
     await live.locator("#pingAll").click();
     await live.locator("#pingAll").filter({ hasText: "Пинг всех" }).waitFor();
     assert.equal(await live.locator(".server-latency").filter({ hasText: "Тайм-аут" }).count(), 1);
-    assert.equal(await live.locator(".server-latency:disabled").count(), 1);
+    assert.equal(await live.locator(".server-latency:disabled").count(), 0);
+    assert.equal(await live.locator('[data-server-id="manual"]').count(), 0);
     const calls = await live.evaluate(() => ({ calls: window.__calls, max: window.__maxConcurrent, hacked: window.HACKED }));
     assert.equal(calls.calls.filter((call) => call.type === "pingServer").length, 12);
     assert.equal(calls.calls.filter((call) => call.type === "selectServer").length, 0);
@@ -112,7 +113,7 @@ async function main() {
     await live.locator("#serverSearchInput").fill("Германия");
     assert.equal(await live.locator(".server-row").count(), 12);
     await live.locator("#serverSearchInput").press("Escape");
-    assert.equal(await live.locator(".server-row").count(), 13);
+    assert.equal(await live.locator(".server-row").count(), 12);
     await live.locator("#serverSort").selectOption("latency");
     await live.screenshot({ path: path.join(out, "servers-checked.png") });
     await live.close();
@@ -155,13 +156,14 @@ async function main() {
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/src/popup.html`);
     await popup.locator("#serverPosition").filter({ hasText: "1 из 1" }).waitFor();
+    await popup.getByRole("heading", { name: "Нет узлов подписки" }).waitFor();
     await popup.locator("#openServerList").click();
-    await popup.locator(".server-row").first().waitFor();
-    assert.equal(await popup.locator(".server-row").count(), 1);
+    assert.equal(await popup.locator(".server-row").count(), 0);
     assert.equal(await popup.locator("#pingAll").isDisabled(), true);
     const response = await popup.evaluate(() => chrome.runtime.sendMessage({ type: "getStatus" }));
     assert.equal(response.ok, true);
-    assert.equal(response.data.servers.length, 1);
+    assert.equal(response.data.servers.length, 0);
+    assert.equal(response.data.activeServer, null);
     console.log(`Actual isolated Brave MV3 install: version ${version}, service worker and popup: PASS`);
   } finally {
     if (context) await context.close();

@@ -43,6 +43,30 @@ function harness(fetchImpl, saved = {}, allowProxy = false) {
 
 const goodResponse = () => ({ ok: true, json: async () => ({ id: "a".repeat(24), method: "gateway-proxy", status: "ok", delayMs: 51, checkedAt: "2026-10-08T10:00:00Z" }) });
 
+test("legacy gateway connection remains available to settings but cannot be selected as an exit", async () => {
+  const h = harness(() => { throw new Error("No outbound request expected"); });
+  const popup = await h.run('handleMessage({type:"getStatus"})');
+  assert.deepEqual(Array.from(popup.servers, (s) => s.id), ["node"]);
+  assert.equal(popup.activeServer, null);
+  assert.equal(popup.configured, false);
+  const settings = await h.run('handleMessage({type:"getStatus",includeCredentials:true})');
+  assert.ok(settings.servers.some((s) => s.id === "manual"));
+  await assert.rejects(h.run('selectServer("manual")'), /подписки/);
+});
+
+test("a subscription node can be selected when an old profile was using the gateway as its exit", async () => {
+  const calls = [];
+  const h = harness(async (url, opts) => {
+    calls.push(JSON.parse(opts.body).name);
+    return { ok: true, json: async () => ({ selected: calls.at(-1), ready: true }) };
+  }, {}, true);
+  const result = await h.run('selectServer("node")');
+  assert.deepEqual(calls, ["[routeva_test] Berlin"]);
+  assert.equal(result.activeServerId, "node");
+  assert.deepEqual(Array.from(result.servers, (s) => s.id), ["node"]);
+  assert.equal(h.proxyWrites.length, 1);
+});
+
 test("ping invokes only the authenticated ping API and leaves selected server/PAC unchanged", async () => {
   const calls = [];
   const h = harness(async (url, options) => { calls.push({ url, options }); return goodResponse(); });

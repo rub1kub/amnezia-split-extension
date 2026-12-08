@@ -599,44 +599,26 @@ async function selectServer(id) {
   const state = await getState();
   const server = state.servers.find((item) => item.id === id);
   if (!server) throw new Error("Сервер не найден");
-  if (server.source === "gateway" || (state.gateway?.enabled && id === state.gateway.proxyServerId)) {
-    const nodeName = server.source === "gateway" ? server.sourceNodeKey : "DIRECT";
-    const { gateway } = await gatewayRequest(state, "/v1/nodes/select", {
-      method: "PUT",
-      body: { name: nodeName }
-    });
-    const selected = server.source === "gateway"
-      ? server
-      : state.servers.find((item) => item.id === gateway.proxyServerId) || server;
-    const servers = state.servers.map((item) => item.id === selected.id
-      ? normalizeServer({ ...item, countryCode: "", countryName: "", exitIp: "", locationCheckedAt: null })
-      : item);
-    const stateWithServers = { ...state, servers };
-    const next = await saveState({
-      ...stateWithServers,
-      gateway: {
-        ...gateway,
-        enabled: true,
-        connected: true,
-        lastSyncAt: new Date().toISOString()
-      },
-      servers,
-      activeServerId: selected.id,
-      configured: isStateServerConfigured(stateWithServers, selected),
-      proxyRevision: state.proxyRevision + 1,
-      lastError: null
-    });
-    await applyProxy(next);
-    return getPublicStatus(null, next);
-  }
+  if (server.source !== "gateway" || !server.subscriptionId) throw new Error("Выберите узел из подписки");
+  const { gateway } = await gatewayRequest(state, "/v1/nodes/select", {
+    method: "PUT",
+    body: { name: server.sourceNodeKey }
+  });
   const servers = state.servers.map((item) => item.id === server.id
     ? normalizeServer({ ...item, countryCode: "", countryName: "", exitIp: "", locationCheckedAt: null })
     : item);
+  const stateWithServers = { ...state, servers };
   const next = await saveState({
-    ...state,
+    ...stateWithServers,
+    gateway: {
+      ...gateway,
+      enabled: true,
+      connected: true,
+      lastSyncAt: new Date().toISOString()
+    },
     servers,
     activeServerId: server.id,
-    configured: isServerConfigured(server),
+    configured: isStateServerConfigured(stateWithServers, server),
     proxyRevision: state.proxyRevision + 1,
     lastError: null
   });
@@ -959,7 +941,7 @@ function syncGatewayState(state, gatewayStatus, controller) {
   });
   const selectedServer = gatewayServers.find((server) => server.sourceNodeKey === gatewayStatus.selected);
   const previousActive = gatewayServers.find((server) => server.id === state.activeServerId);
-  const activeServer = selectedServer || previousActive || proxyServer;
+  const activeServer = selectedServer || (preserveLastSnapshot && gatewayStatus.selected === undefined && previousActive) || proxyServer;
   const activeServerId = activeServer.id;
   const combinedServers = [...manualServers, ...gatewayServers];
   return {
@@ -1077,7 +1059,9 @@ function getPublicStatus(host, state, includeCredentials = false, includeDomains
   const domains = effectiveDomains(state);
   const source = host ? routeSource(host, state) : "direct";
   const activeServer = getActiveServer(state);
-  const configured = isStateServerConfigured(state, activeServer);
+  const subscriptionExit = activeServer.source === "gateway" && Boolean(activeServer.subscriptionId);
+  const configured = (includeCredentials || subscriptionExit) && isStateServerConfigured(state, activeServer);
+  const publicServers = includeCredentials ? state.servers : state.servers.filter((s) => s.source === "gateway" && s.subscriptionId);
   const subscriptionName = (server) => state.subscriptions.find((item) => item.id === server.subscriptionId)?.name || "";
   const exposeServer = (server) => includeCredentials
     ? {
@@ -1129,9 +1113,9 @@ function getPublicStatus(host, state, includeCredentials = false, includeDomains
     currentDomain: host ?? null,
     currentRouted: host ? source !== "direct" : false,
     currentSource: source,
-    activeServerId: activeServer.id,
-    activeServer: exposeServer(activeServer),
-    servers: state.servers.map(exposeServer),
+    activeServerId: includeCredentials || subscriptionExit ? activeServer.id : null,
+    activeServer: includeCredentials || subscriptionExit ? exposeServer(activeServer) : null,
+    servers: publicServers.map(exposeServer),
     subscriptionCards: [],
     gateway: state.gateway ? {
       enabled: state.gateway.enabled,
@@ -1147,7 +1131,7 @@ function getPublicStatus(host, state, includeCredentials = false, includeDomains
       id,
       label: item.label
     })),
-    proxy: exposeServer(activeServer),
+    proxy: includeCredentials || subscriptionExit ? exposeServer(activeServer) : null,
     updateNotice: publicUpdateNotice(state),
     lastError: state.lastError
   };

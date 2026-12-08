@@ -47,6 +47,8 @@ STATE_LOCK = threading.RLock()
 PING_SLOTS = threading.BoundedSemaphore(4)
 PING_TEST_URL = "https://www.gstatic.com/generate_204"
 PING_TIMEOUT_MS = 6000
+BLOCKED_ROUTE = "REJECT"
+NON_EXIT_TYPES = ("direct", "pass", "compatible", "reject", "reject-drop", "dns")
 
 
 class MihomoAPIError(RuntimeError):
@@ -93,12 +95,12 @@ def account(account_id: str = "owner") -> dict[str, Any]:
 
 
 def saved_selection(state: dict[str, Any], account_id: str = "owner") -> str:
-    return str(state.get("selected", "DIRECT") if account_id == "owner"
-               else state.get("selections", {}).get(account_id, "DIRECT"))
+    value = state.get("selected") if account_id == "owner" else state.get("selections", {}).get(account_id)
+    return value if value and value != "DIRECT" else BLOCKED_ROUTE
 
 
 def default_state() -> dict[str, Any]:
-    return {"version": 1, "subscriptions": [], "selected": "DIRECT"}
+    return {"version": 1, "subscriptions": [], "selected": BLOCKED_ROUTE}
 
 
 def load_state() -> dict[str, Any]:
@@ -111,7 +113,8 @@ def load_state() -> dict[str, Any]:
             return default_state()
         data.setdefault("version", 1)
         data.setdefault("subscriptions", [])
-        data.setdefault("selected", "DIRECT")
+        data["selected"] = saved_selection(data)
+        data["selections"] = {key: saved_selection(data, key) for key in data.get("selections", {})}
         return data
 
 
@@ -187,6 +190,7 @@ def render_mihomo_config(state: dict[str, Any]) -> str:
             "    type: http",
             f"    url: {yaml_string(subscription['url'])}",
             f"    path: ./providers/{provider}.yaml",
+            f"    exclude-type: {yaml_string('|'.join(NON_EXIT_TYPES))}",
             "    interval: 3600",
             "    header:",
             "      User-Agent:",
@@ -205,7 +209,7 @@ def render_mihomo_config(state: dict[str, Any]) -> str:
             "    type: select",
             f"    default-selected: {yaml_string(saved_selection(state, account_id))}",
             "    proxies:",
-            "      - DIRECT",
+            f"      - {BLOCKED_ROUTE}",
         ])
         if subscriptions:
             lines.append("    use:")
@@ -270,15 +274,15 @@ def provider_snapshot(timeout: float = 20) -> dict[str, list[dict[str, Any]]]:
             continue
         nodes = []
         for proxy in provider.get("proxies") or []:
-            key_name = str(proxy.get("name") or "").strip()
-            if not key_name:
+            key_name = str(proxy.get("name") or "")
+            if not key_name.strip() or str(proxy.get("type") or "").lower() in NON_EXIT_TYPES:
                 continue
             prefix = f"[{key}] "
             display_name = key_name[len(prefix):] if key_name.startswith(prefix) else key_name
             nodes.append({
                 "id": hashlib.sha256(f"{key}\0{key_name}".encode()).hexdigest()[:24],
                 "key": key_name,
-                "name": display_name,
+                "name": display_name.strip(),
                 "protocol": str(proxy.get("type") or "proxy").lower(),
                 "alive": proxy.get("alive"),
                 "provider": key,
@@ -301,7 +305,7 @@ def current_selection(account_id: str = "owner") -> str:
     group = account(account_id)["group"]
     try:
         data = mihomo_request("/proxies/" + urllib.parse.quote(group, safe="")) or {}
-        return str(data.get("now") or "DIRECT")
+        return str(data.get("now") or BLOCKED_ROUTE)
     except Exception:
         return saved_selection(load_state(), account_id)
 
@@ -334,7 +338,7 @@ def build_public_status(wait_provider_id: str | None = None, account_id: str = "
         "capabilities": ["node-ping", "independent-selection"],
         "account": {"id": account_id, "role": account(account_id)["role"]},
         "ready": True,
-        "selected": selected,
+        "selected": selected if any(node["key"] == selected for node in all_nodes) else None,
         "subscriptions": subscriptions,
         "nodes": all_nodes,
     }
@@ -384,8 +388,8 @@ def delete_subscription(subscription_id: str) -> dict[str, Any]:
             raise ValueError("Подписка не найдена")
         state["subscriptions"] = subscriptions
         if not subscriptions:
-            state["selected"] = "DIRECT"
-            state["selections"] = {key: "DIRECT" for key in state.get("selections", {})}
+            state["selected"] = BLOCKED_ROUTE
+            state["selections"] = {key: BLOCKED_ROUTE for key in state.get("selections", {})}
         save_state(state)
         write_mihomo_config(state)
         restart_mihomo()
@@ -406,11 +410,14 @@ def refresh_subscription(subscription_id: str) -> dict[str, Any]:
 
 def select_node(name: str, account_id: str = "owner") -> dict[str, Any]:
     identity = account(account_id)
-    value = str(name or "").strip()
+    value = str(name or "")
+    if not value.strip() or value.strip() in {"DIRECT", BLOCKED_ROUTE}:
+        raise ValueError("Выберите узел из подписки")
     status = build_public_status()
-    allowed = {"DIRECT", *(node["key"] for node in status["nodes"])}
+    allowed = {node["key"] for node in status["nodes"]}
     if value not in allowed:
-        matches = [node["key"] for node in status["nodes"] if node["name"] == value]
+        matches = [node["key"] for node in status["nodes"]
+                   if node["name"] == value.strip() or node["key"].strip() == value.strip()]
         if len(matches) > 1:
             raise ValueError("Несколько узлов имеют такое имя — выберите карточку заново")
         if not matches:
